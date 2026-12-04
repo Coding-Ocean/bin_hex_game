@@ -7,6 +7,7 @@
   const FEEDBACK_DURATION = 0.45;
   const KEY_FEEDBACK_DURATION = 0.22;
   const RESULT_CLICK_GUARD_MS = 300;
+  const BEST_TIME_STORAGE_KEY = 'bin_hex_best_time_ms';
 
   const HEX_KEYS = [
     '0', '1', '2', '3',
@@ -51,6 +52,40 @@
     return isCoarse || isSmallTouchViewport;
   }
 
+  /**
+   * 保存済みのベストタイム（ミリ秒）を読み込む。未記録時は null。
+   */
+  function loadBestTimeMs() {
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      const raw = localStorage.getItem(BEST_TIME_STORAGE_KEY);
+      if (raw === null) return null;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * ベストタイム（ミリ秒）を保存する。
+   */
+  function saveBestTimeMs(ms) {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.setItem(BEST_TIME_STORAGE_KEY, String(ms));
+    } catch {
+      // ストレージ利用不可時はメモリ上のみ保持
+    }
+  }
+
+  /**
+   * ミリ秒を小数点以下2桁の秒文字列へ整形する。
+   */
+  function formatSeconds(ms) {
+    return (Math.max(0, ms) / 1000).toFixed(2);
+  }
+
   const state = {
     phase: 'TITLE', // 'TITLE' | 'PLAYING' | 'RESULT'
     isMobile: detectMobile(),
@@ -59,6 +94,8 @@
     startTime: 0,
     endTime: 0,
     resultEnteredAt: 0,
+    bestTimeMs: loadBestTimeMs(),
+    isNewRecord: false,
     activeKeyFeedback: null, // { char: string, isCorrect: boolean, timer: number }
     questions: [],
   };
@@ -99,6 +136,7 @@
     state.startTime = performance.now();
     state.endTime = 0;
     state.resultEnteredAt = 0;
+    state.isNewRecord = false;
     state.activeKeyFeedback = null;
     state.phase = 'PLAYING';
   }
@@ -130,6 +168,15 @@
       const now = performance.now();
       state.endTime = now;
       state.resultEnteredAt = now;
+      const allCorrect = state.questions.every((q) => q.isCorrect);
+      if (allCorrect) {
+        const elapsedMs = Math.max(0, state.endTime - state.startTime);
+        if (state.bestTimeMs === null || elapsedMs < state.bestTimeMs) {
+          state.bestTimeMs = elapsedMs;
+          state.isNewRecord = true;
+          saveBestTimeMs(elapsedMs);
+        }
+      }
       state.phase = 'RESULT';
     }
   }
@@ -280,7 +327,7 @@
       state.phase === 'RESULT'
         ? state.endTime - state.startTime
         : performance.now() - state.startTime;
-    const elapsedSec = Math.max(0, elapsedMs / 1000).toFixed(2);
+    const elapsedSec = formatSeconds(elapsedMs);
     const setNumber =
       state.phase === 'RESULT'
         ? state.totalSets
@@ -620,6 +667,14 @@
       });
     });
 
+    const bestText = state.bestTimeMs !== null ? `${formatSeconds(state.bestTimeMs)} s` : '--.-- s';
+    drawNeonText(`BEST TIME: ${bestText}`, LOGICAL_WIDTH / 2, 642, {
+      font: `bold 18px ${FONT_FAMILY}`,
+      color: state.bestTimeMs !== null ? COLORS.green : COLORS.muted,
+      blur: state.bestTimeMs !== null ? 10 : 0,
+      align: 'center',
+    });
+
     // スタートボタン演出
     const pulse = 0.65 + 0.35 * Math.sin(animTime * 4);
     ctx.save();
@@ -656,49 +711,58 @@
    */
   function drawResultPanel() {
     const correctCount = state.questions.filter((q) => q.isCorrect).length;
-    const elapsedSec = Math.max(0, (state.endTime - state.startTime) / 1000).toFixed(2);
+    const elapsedSec = formatSeconds(state.endTime - state.startTime);
+    const bestText = state.bestTimeMs !== null ? `${formatSeconds(state.bestTimeMs)} s` : '--.-- s';
 
     const panelY = state.isMobile ? 656 : 758;
     const panelH = state.isMobile ? 278 : 176;
     const panelX = 26;
     const panelW = LOGICAL_WIDTH - 52;
 
+    const panelBorderColor = state.isNewRecord ? COLORS.yellow : COLORS.green;
     ctx.save();
     roundedRectPath(panelX, panelY, panelW, panelH, 12);
     ctx.fillStyle = 'rgba(10, 15, 36, 0.92)';
     ctx.fill();
-    ctx.strokeStyle = COLORS.yellow;
+    ctx.strokeStyle = panelBorderColor;
     ctx.lineWidth = 2;
-    ctx.shadowColor = COLORS.yellow;
+    ctx.shadowColor = panelBorderColor;
     ctx.shadowBlur = 14;
     ctx.stroke();
     ctx.restore();
 
     if (state.isMobile) {
-      drawNeonText('RESULT', LOGICAL_WIDTH / 2, panelY + 34, {
+      drawNeonText(state.isNewRecord ? 'NEW RECORD!' : 'RESULT', LOGICAL_WIDTH / 2, panelY + 28, {
         font: `bold 18px ${FONT_FAMILY}`,
-        color: COLORS.magenta,
-        blur: 8,
+        color: state.isNewRecord ? COLORS.red : COLORS.magenta,
+        blur: state.isNewRecord ? 12 : 8,
         align: 'center',
       });
 
-      drawNeonText(`TIME: ${elapsedSec} s`, LOGICAL_WIDTH / 2, panelY + 86, {
-        font: `bold 36px ${FONT_FAMILY}`,
+      drawNeonText(`TIME: ${elapsedSec} s`, LOGICAL_WIDTH / 2, panelY + 68, {
+        font: `bold 34px ${FONT_FAMILY}`,
         color: COLORS.yellow,
         blur: 14,
         align: 'center',
       });
 
-      drawNeonText(`SCORE: ${correctCount} / ${state.totalSets}`, LOGICAL_WIDTH / 2, panelY + 138, {
-        font: `bold 24px ${FONT_FAMILY}`,
+      drawNeonText(`SCORE: ${correctCount} / ${state.totalSets}`, LOGICAL_WIDTH / 2, panelY + 110, {
+        font: `bold 22px ${FONT_FAMILY}`,
         color: correctCount === state.totalSets ? COLORS.green : COLORS.cyan,
         blur: 10,
         align: 'center',
       });
 
+      drawNeonText(`BEST: ${bestText}`, LOGICAL_WIDTH / 2, panelY + 148, {
+        font: `bold 20px ${FONT_FAMILY}`,
+        color: state.bestTimeMs !== null ? COLORS.red : COLORS.muted,
+        blur: state.bestTimeMs !== null ? 10 : 0,
+        align: 'center',
+      });
+
       // リトライボタン
       ctx.save();
-      roundedRectPath(panelX + 54, panelY + 184, panelW - 108, 62, 10);
+      roundedRectPath(panelX + 54, panelY + 186, panelW - 108, 64, 10);
       ctx.fillStyle = 'rgba(0, 240, 255, 0.16)';
       ctx.fill();
       ctx.strokeStyle = COLORS.cyan;
@@ -708,28 +772,43 @@
       ctx.stroke();
       ctx.restore();
 
-      drawNeonText('TAP TO RETRY', LOGICAL_WIDTH / 2, panelY + 215, {
+      drawNeonText('TAP TO RETRY', LOGICAL_WIDTH / 2, panelY + 218, {
         font: `bold 20px ${FONT_FAMILY}`,
         color: COLORS.cyan,
         blur: 10,
         align: 'center',
       });
     } else {
-      drawNeonText(`TIME: ${elapsedSec} s`, panelX + 28, panelY + 54, {
-        font: `bold 32px ${FONT_FAMILY}`,
+      drawNeonText(`TIME: ${elapsedSec} s`, panelX + 28, panelY + 40, {
+        font: `bold 30px ${FONT_FAMILY}`,
         color: COLORS.yellow,
         blur: 14,
       });
 
-      drawNeonText(`SCORE: ${correctCount} / ${state.totalSets}`, panelX + panelW - 28, panelY + 54, {
+      drawNeonText(`SCORE: ${correctCount} / ${state.totalSets}`, panelX + panelW - 28, panelY + 40, {
         font: `bold 24px ${FONT_FAMILY}`,
         color: correctCount === state.totalSets ? COLORS.green : COLORS.cyan,
         blur: 10,
         align: 'right',
       });
 
+      drawNeonText(`BEST: ${bestText}`, panelX + 28, panelY + 80, {
+        font: `bold 20px ${FONT_FAMILY}`,
+        color: state.bestTimeMs !== null ? COLORS.red : COLORS.muted,
+        blur: state.bestTimeMs !== null ? 10 : 0,
+      });
+
+      if (state.isNewRecord) {
+        drawNeonText('NEW RECORD!', panelX + panelW - 28, panelY + 80, {
+          font: `bold 18px ${FONT_FAMILY}`,
+          color: COLORS.red,
+          blur: 12,
+          align: 'right',
+        });
+      }
+
       ctx.save();
-      roundedRectPath(panelX + 95, panelY + 100, panelW - 190, 50, 10);
+      roundedRectPath(panelX + 95, panelY + 112, panelW - 190, 46, 10);
       ctx.fillStyle = 'rgba(0, 240, 255, 0.14)';
       ctx.fill();
       ctx.strokeStyle = COLORS.cyan;
@@ -739,7 +818,7 @@
       ctx.stroke();
       ctx.restore();
 
-      drawNeonText('SPACE / ENTER OR CLICK TO RETRY', LOGICAL_WIDTH / 2, panelY + 125, {
+      drawNeonText('SPACE / ENTER OR CLICK TO RETRY', LOGICAL_WIDTH / 2, panelY + 135, {
         font: `bold 16px ${FONT_FAMILY}`,
         color: COLORS.cyan,
         blur: 8,
