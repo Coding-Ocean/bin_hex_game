@@ -102,6 +102,94 @@
 
   let lastFrameTime = performance.now();
   let animTime = 0;
+  let audioCtx = null;
+
+  /**
+   * Web Audio API の AudioContext を遅延初期化・再開する。
+   */
+  function getAudioContext() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!audioCtx) {
+        audioCtx = new AudioCtx();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      return audioCtx;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 単音シンセサイザー効果音を再生する。
+   */
+  function playTone({
+    freq,
+    endFreq = freq,
+    duration = 0.1,
+    delay = 0,
+    type = 'triangle',
+    volume = 0.12,
+  }) {
+    const ac = getAudioContext();
+    if (!ac) return;
+    try {
+      const startAt = ac.currentTime + delay;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, startAt);
+      if (endFreq !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), startAt + duration);
+      }
+
+      gain.gain.setValueAtTime(0.001, startAt);
+      gain.gain.linearRampToValueAtTime(volume, startAt + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, startAt + duration);
+
+      osc.connect(gain);
+      gain.connect(ac.destination);
+
+      osc.start(startAt);
+      osc.stop(startAt + duration + 0.01);
+    } catch {
+      // 音声再生不可時は無視
+    }
+  }
+
+  function playStartSound() {
+    playTone({ freq: 523.25, duration: 0.08, delay: 0, type: 'triangle', volume: 0.1 });
+    playTone({ freq: 659.25, duration: 0.08, delay: 0.06, type: 'triangle', volume: 0.1 });
+    playTone({ freq: 783.99, duration: 0.12, delay: 0.12, type: 'triangle', volume: 0.11 });
+  }
+
+  function playCorrectSound() {
+    playTone({ freq: 880, duration: 0.07, delay: 0, type: 'sine', volume: 0.11 });
+    playTone({ freq: 1318.5, duration: 0.11, delay: 0.05, type: 'triangle', volume: 0.11 });
+  }
+
+  function playWrongSound() {
+    playTone({ freq: 190, endFreq: 120, duration: 0.16, delay: 0, type: 'sawtooth', volume: 0.09 });
+  }
+
+  function playCompleteSound(isNewRecord) {
+    const notes = isNewRecord
+      ? [523.25, 659.25, 783.99, 1046.5]
+      : [523.25, 659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      playTone({
+        freq,
+        duration: idx === notes.length - 1 ? 0.24 : 0.09,
+        delay: idx * 0.075,
+        type: 'triangle',
+        volume: 0.12,
+      });
+    });
+  }
 
   /**
    * 連続重複を避けつつ 0〜15 の問題を 10 問生成する。
@@ -139,6 +227,7 @@
     state.isNewRecord = false;
     state.activeKeyFeedback = null;
     state.phase = 'PLAYING';
+    playStartSound();
   }
 
   /**
@@ -163,6 +252,11 @@
     };
 
     if (state.currentIndex + 1 < state.totalSets) {
+      if (isCorrect) {
+        playCorrectSound();
+      } else {
+        playWrongSound();
+      }
       state.currentIndex += 1;
     } else {
       const now = performance.now();
@@ -178,17 +272,25 @@
         }
       }
       state.phase = 'RESULT';
+      playCompleteSound(state.isNewRecord);
     }
   }
 
   /**
    * Canvas の論理解像度と DPR スケーリングを同期する。
    */
+  let currentDpr = 1;
+  let bgCacheCanvas = null;
+  let keypadCacheCanvas = null;
+
   function resizeCanvas() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
-    canvas.width = Math.round(LOGICAL_WIDTH * dpr);
-    canvas.height = Math.round(LOGICAL_HEIGHT * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const maxDpr = state.isMobile ? 1.5 : 2;
+    currentDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    canvas.width = Math.round(LOGICAL_WIDTH * currentDpr);
+    canvas.height = Math.round(LOGICAL_HEIGHT * currentDpr);
+    ctx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
+    bgCacheCanvas = null;
+    keypadCacheCanvas = null;
   }
 
   /**
@@ -227,7 +329,7 @@
     ctx.fillStyle = color;
     ctx.textAlign = align;
     ctx.textBaseline = baseline;
-    if (blur > 0) {
+    if (blur > 0 && !state.isMobile) {
       ctx.shadowColor = glowColor;
       ctx.shadowBlur = blur;
     }
@@ -276,47 +378,75 @@
   }
 
   /**
-   * 背景・サイバーグリッド・スキャンラインを描画する。
+   * 静的背景（グラデーション・グリッド・スキャンライン・外周枠）を描画する。
    */
-  function drawBackground() {
-    const grad = ctx.createLinearGradient(0, 0, 0, LOGICAL_HEIGHT);
+  function renderBackgroundTo(targetCtx) {
+    const grad = targetCtx.createLinearGradient(0, 0, 0, LOGICAL_HEIGHT);
     grad.addColorStop(0, COLORS.bgTop);
     grad.addColorStop(1, COLORS.bgBottom);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    targetCtx.fillStyle = grad;
+    targetCtx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
-    // サイバーグリッド
-    ctx.save();
-    ctx.strokeStyle = COLORS.grid;
-    ctx.lineWidth = 1;
+    targetCtx.save();
+    targetCtx.strokeStyle = COLORS.grid;
+    targetCtx.lineWidth = 1;
     const step = 36;
     for (let x = step; x < LOGICAL_WIDTH; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, LOGICAL_HEIGHT);
-      ctx.stroke();
+      targetCtx.beginPath();
+      targetCtx.moveTo(x, 0);
+      targetCtx.lineTo(x, LOGICAL_HEIGHT);
+      targetCtx.stroke();
     }
     for (let y = step; y < LOGICAL_HEIGHT; y += step) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(LOGICAL_WIDTH, y);
-      ctx.stroke();
+      targetCtx.beginPath();
+      targetCtx.moveTo(0, y);
+      targetCtx.lineTo(LOGICAL_WIDTH, y);
+      targetCtx.stroke();
     }
 
-    // 微細なスキャンライン
-    ctx.fillStyle = COLORS.scanline;
+    targetCtx.fillStyle = COLORS.scanline;
     for (let y = 0; y < LOGICAL_HEIGHT; y += 4) {
-      ctx.fillRect(0, y, LOGICAL_WIDTH, 1);
+      targetCtx.fillRect(0, y, LOGICAL_WIDTH, 1);
     }
 
-    // 外周ネオンフレーム
-    roundedRectPath(8, 8, LOGICAL_WIDTH - 16, LOGICAL_HEIGHT - 16, 12);
-    ctx.strokeStyle = 'rgba(0, 240, 255, 0.35)';
-    ctx.lineWidth = 1.5;
-    ctx.shadowColor = COLORS.cyan;
-    ctx.shadowBlur = 10;
-    ctx.stroke();
-    ctx.restore();
+    const r = 12;
+    const x = 8;
+    const y = 8;
+    const w = LOGICAL_WIDTH - 16;
+    const h = LOGICAL_HEIGHT - 16;
+    targetCtx.beginPath();
+    targetCtx.moveTo(x + r, y);
+    targetCtx.lineTo(x + w - r, y);
+    targetCtx.quadraticCurveTo(x + w, y, x + w, y + r);
+    targetCtx.lineTo(x + w, y + h - r);
+    targetCtx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    targetCtx.lineTo(x + r, y + h);
+    targetCtx.quadraticCurveTo(x, y + h, x, y + h - r);
+    targetCtx.lineTo(x, y + r);
+    targetCtx.quadraticCurveTo(x, y, x + r, y);
+    targetCtx.closePath();
+    targetCtx.strokeStyle = 'rgba(0, 240, 255, 0.35)';
+    targetCtx.lineWidth = 1.5;
+    targetCtx.shadowColor = COLORS.cyan;
+    targetCtx.shadowBlur = 10;
+    targetCtx.stroke();
+    targetCtx.restore();
+  }
+
+  function drawBackground() {
+    if (typeof document.createElement === 'function') {
+      if (!bgCacheCanvas) {
+        bgCacheCanvas = document.createElement('canvas');
+        bgCacheCanvas.width = Math.round(LOGICAL_WIDTH * currentDpr);
+        bgCacheCanvas.height = Math.round(LOGICAL_HEIGHT * currentDpr);
+        const bgCtx = bgCacheCanvas.getContext('2d');
+        bgCtx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
+        renderBackgroundTo(bgCtx);
+      }
+      ctx.drawImage(bgCacheCanvas, 0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      return;
+    }
+    renderBackgroundTo(ctx);
   }
 
   /**
@@ -556,43 +686,79 @@
   }
 
   /**
+   * 仮想キーパッドの単一ボタンを描画する。
+   */
+  function drawKeypadButton(targetCtx, btn, feedback) {
+    const isActiveFeedback = feedback && feedback.char === btn.char && feedback.timer > 0;
+    const accentColor = isActiveFeedback
+      ? feedback.isCorrect
+        ? COLORS.green
+        : COLORS.red
+      : COLORS.cyan;
+
+    const r = 10;
+    targetCtx.save();
+    targetCtx.beginPath();
+    targetCtx.moveTo(btn.x + r, btn.y);
+    targetCtx.lineTo(btn.x + btn.w - r, btn.y);
+    targetCtx.quadraticCurveTo(btn.x + btn.w, btn.y, btn.x + btn.w, btn.y + r);
+    targetCtx.lineTo(btn.x + btn.w, btn.y + btn.h - r);
+    targetCtx.quadraticCurveTo(btn.x + btn.w, btn.y + btn.h, btn.x + btn.w - r, btn.y + btn.h);
+    targetCtx.lineTo(btn.x + r, btn.y + btn.h);
+    targetCtx.quadraticCurveTo(btn.x, btn.y + btn.h, btn.x, btn.y + btn.h - r);
+    targetCtx.lineTo(btn.x, btn.y + r);
+    targetCtx.quadraticCurveTo(btn.x, btn.y, btn.x + r, btn.y);
+    targetCtx.closePath();
+
+    targetCtx.fillStyle = isActiveFeedback
+      ? feedback.isCorrect
+        ? 'rgba(57, 255, 20, 0.24)'
+        : 'rgba(255, 42, 109, 0.26)'
+      : 'rgba(13, 20, 46, 0.88)';
+    targetCtx.fill();
+
+    targetCtx.strokeStyle = accentColor;
+    targetCtx.lineWidth = isActiveFeedback ? 2.5 : 1.5;
+    targetCtx.stroke();
+
+    targetCtx.font = `bold 26px ${FONT_FAMILY}`;
+    targetCtx.fillStyle = isActiveFeedback ? accentColor : COLORS.text;
+    targetCtx.textAlign = 'center';
+    targetCtx.textBaseline = 'middle';
+    targetCtx.fillText(btn.char, btn.x + btn.w / 2, btn.y + btn.h / 2 + 1);
+    targetCtx.restore();
+  }
+
+  /**
    * モバイルプレイ時の仮想キーパッド (0〜F) を描画する。
    */
   function drawVirtualKeypad() {
     const rects = getKeypadRects();
     const feedback = state.activeKeyFeedback;
 
+    if (typeof document.createElement === 'function') {
+      if (!keypadCacheCanvas) {
+        keypadCacheCanvas = document.createElement('canvas');
+        keypadCacheCanvas.width = Math.round(LOGICAL_WIDTH * currentDpr);
+        keypadCacheCanvas.height = Math.round(LOGICAL_HEIGHT * currentDpr);
+        const kpCtx = keypadCacheCanvas.getContext('2d');
+        kpCtx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
+        for (const btn of rects) {
+          drawKeypadButton(kpCtx, btn, null);
+        }
+      }
+      ctx.drawImage(keypadCacheCanvas, 0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      if (feedback && feedback.timer > 0) {
+        const activeBtn = rects.find((b) => b.char === feedback.char);
+        if (activeBtn) {
+          drawKeypadButton(ctx, activeBtn, feedback);
+        }
+      }
+      return;
+    }
+
     for (const btn of rects) {
-      const isActiveFeedback = feedback && feedback.char === btn.char && feedback.timer > 0;
-      const accentColor = isActiveFeedback
-        ? feedback.isCorrect
-          ? COLORS.green
-          : COLORS.red
-        : COLORS.cyan;
-
-      ctx.save();
-      roundedRectPath(btn.x, btn.y, btn.w, btn.h, 10);
-      ctx.fillStyle = isActiveFeedback
-        ? feedback.isCorrect
-          ? 'rgba(57, 255, 20, 0.24)'
-          : 'rgba(255, 42, 109, 0.26)'
-        : 'rgba(13, 20, 46, 0.88)';
-      ctx.fill();
-
-      ctx.strokeStyle = accentColor;
-      ctx.lineWidth = isActiveFeedback ? 2.5 : 1.5;
-      ctx.shadowColor = accentColor;
-      ctx.shadowBlur = isActiveFeedback ? 16 : 6;
-      ctx.stroke();
-      ctx.restore();
-
-      drawNeonText(btn.char, btn.x + btn.w / 2, btn.y + btn.h / 2 + 1, {
-        font: `bold 26px ${FONT_FAMILY}`,
-        color: isActiveFeedback ? accentColor : COLORS.text,
-        glowColor: accentColor,
-        blur: isActiveFeedback ? 14 : 6,
-        align: 'center',
-      });
+      drawKeypadButton(ctx, btn, feedback);
     }
   }
 
