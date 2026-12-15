@@ -890,10 +890,15 @@
     roundedRectPath(panelX, panelY, panelW, panelH, 12);
     ctx.fillStyle = 'rgba(10, 15, 36, 0.92)';
     ctx.fill();
+    if (state.isNewRecord) {
+      ctx.globalAlpha = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(animTime * 10));
+    }
     ctx.strokeStyle = panelBorderColor;
     ctx.lineWidth = 2;
-    ctx.shadowColor = panelBorderColor;
-    ctx.shadowBlur = 14;
+    if (!state.isMobile) {
+      ctx.shadowColor = panelBorderColor;
+      ctx.shadowBlur = 14;
+    }
     ctx.stroke();
     ctx.restore();
 
